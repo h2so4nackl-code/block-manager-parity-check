@@ -1,0 +1,19 @@
+test_bad_cursor_is_inconclusive (test_parity.CLI.test_bad_cursor_is_inconclusive) ... ok
+test_caught_up_and_matched (test_parity.CLI.test_caught_up_and_matched) ... ok
+test_changing_mismatch_not_called_persistent (test_parity.CLI.test_changing_mismatch_not_called_persistent) ... ok
+test_lag_not_a_persistent_mismatch (test_parity.CLI.test_lag_not_a_persistent_mismatch) ... ok
+test_no_anchor_inconclusive_even_if_empty (test_parity.CLI.test_no_anchor_inconclusive_even_if_empty) ... ok
+test_paginated_match_and_fixed_window (test_parity.CLI.test_paginated_match_and_fixed_window) ... ok
+test_persistent_mismatch_requires_consecutive_same_diff (test_parity.CLI.test_persistent_mismatch_requires_consecutive_same_diff) ... ok
+test_redirect_is_not_followed (test_parity.CLI.test_redirect_is_not_followed) ... ok
+test_same_url_and_invalid_window_never_query (test_parity.CLI.test_same_url_and_invalid_window_never_query) ... ok
+test_schema_refusal_inconclusive (test_parity.CLI.test_schema_refusal_inconclusive) ... ok
+test_unavailable_not_retried_or_called_mismatch (test_parity.CLI.test_unavailable_not_retried_or_called_mismatch) ... ok
+test_window_page_cap_is_inconclusive (test_parity.CLI.test_window_page_cap_is_inconclusive) ... ok
+test_both_behind_has_own_result (test_parity.Policy.test_both_behind_has_own_result) ... ok
+test_endpoint_restrictions (test_parity.Policy.test_endpoint_restrictions) ... ok
+
+----------------------------------------------------------------------
+Ran 14 tests in 4.154s
+
+OK

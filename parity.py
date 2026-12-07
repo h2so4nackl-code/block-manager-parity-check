@@ -1,0 +1,216 @@
+#!/usr/bin/env python3
+"""Compare bounded Block Manager GraphQL snapshots without network transactions."""
+import argparse
+import hashlib
+import ipaddress
+import json
+import re
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+FINALIZED = "query { blockchain { finalizedTimestamp } }"
+PAGE = """query($after:String){ blockchain { blocks(
+master_seq_no_range:{start:%d,end:%d}, first:20, after:$after
+){ edges { cursor node { id tr_count chain_order } }
+pageInfo { endCursor hasNextPage } } } }"""
+LABEL = re.compile(r"[a-z0-9][a-z0-9_.-]{0,62}")
+HEX = re.compile(r"[0-9a-f]{64}")
+ORDER = re.compile(r"[0-9a-f]{1,256}")
+MAX_PAGES = 4
+BODY_LIMIT = 1024*1024
+SCOPE = "reported Block Manager metadata for a bounded window, not a consensus or finality proof"
+
+
+class Invalid(ValueError):
+    pass
+
+
+class Unavailable(RuntimeError):
+    pass
+
+
+def require(ok, message):
+    if not ok:
+        raise Invalid(message)
+
+
+def canonical(obj):
+    return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False)
+
+
+def pairs(rows):
+    result = {}
+    for key, value in rows:
+        require(key not in result, "duplicate JSON key")
+        result[key] = value
+    return result
+
+
+def uint(value, label, top=4294967295):
+    require(type(value) is int and 0 <= value <= top, f"invalid {label}")
+    return value
+
+
+def endpoint(raw):
+    require(isinstance(raw, str) and len(raw) <= 512 and raw.isascii()
+            and all(32 < ord(c) < 127 for c in raw), "invalid endpoint")
+    u = urllib.parse.urlsplit(raw)
+    require(u.hostname and not u.username and u.password is None and u.path == "/graphql"
+            and not u.query and not u.fragment and u.scheme in ("https", "http"), "expected clean /graphql endpoint")
+    if u.scheme == "http":
+        try:
+            require(ipaddress.ip_address(u.hostname).is_loopback and u.port, "HTTP must target a loopback literal")
+        except ValueError as exc:
+            raise Invalid("HTTP must target a loopback literal with a port") from exc
+    else:
+        require(u.port in (None, 443), "HTTPS uses the standard port")
+    return (u.scheme, u.hostname.lower(), u.port or 443, u.path)
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+def query(url, statement, variables=None):
+    handlers = [NoRedirect()]
+    if urllib.parse.urlsplit(url).scheme == "http":
+        handlers.append(urllib.request.ProxyHandler({}))
+    client = urllib.request.build_opener(*handlers)
+    raw = canonical({"query": statement, "variables": variables or {}}).encode()
+    req = urllib.request.Request(url, data=raw, headers={"Content-Type": "application/json"}, method="POST")
+    try:
+        with client.open(req, timeout=7) as res:
+            body = res.read(BODY_LIMIT+1)
+    except urllib.error.HTTPError as error:
+        raise Unavailable(f"HTTP {error.code}") from error
+    except (urllib.error.URLError, TimeoutError, OSError) as error:
+        raise Unavailable("connection failed or timed out") from error
+    require(len(body) <= BODY_LIMIT, "response exceeded size limit")
+    def invalid(_):
+        raise Invalid("nonfinite JSON value")
+    obj = json.loads(body, object_pairs_hook=pairs, parse_constant=invalid)
+    require(isinstance(obj, dict) and not obj.get("errors"), "unsupported schema or GraphQL errors")
+    result = obj["data"]["blockchain"]
+    require(isinstance(result, dict), "blockchain object missing")
+    return result
+
+
+def watermark(url):
+    return uint(query(url, FINALIZED)["finalizedTimestamp"], "finalized timestamp")
+
+
+def fetch_window(url, start, end):
+    rows = {}
+    after = None
+    for _ in range(MAX_PAGES):
+        page = query(url, PAGE % (start,end), {"after": after})["blocks"]
+        edges, info = page["edges"], page["pageInfo"]
+        require(type(info["hasNextPage"]) is bool and isinstance(edges, list) and len(edges) <= 20,
+                "invalid page response")
+        prior = after
+        for edge in edges:
+            node = edge["node"]
+            bid = node["id"]
+            order = node["chain_order"]
+            require(isinstance(bid, str) and HEX.fullmatch(bid) and bid not in rows,
+                    "invalid or duplicated block hash")
+            require(isinstance(order, str) and ORDER.fullmatch(order) and edge["cursor"] == order
+                    and (after is None or order > after), "invalid or nonadvancing chain order")
+            rows[bid] = {"tr_count": uint(node["tr_count"], "transaction count"), "chain_order": order}
+            after = order
+        if not info["hasNextPage"]:
+            return rows
+        require(after != prior and after == info["endCursor"], "pagination cursor did not advance")
+    raise Invalid("window exceeded 4 pages; compare a narrower time range")
+
+
+def observe(a, b, start, end):
+    bounds = {}
+    for side, url in (("a", a), ("b", b)):
+        try:
+            bounds[side] = watermark(url)
+        except (Unavailable, ValueError, KeyError, TypeError) as error:
+            return {"status": "inconclusive", "side": side, "reason": str(error), "watermarks": bounds}
+    behind = [side for side, ts in bounds.items() if ts < end]
+    if behind:
+        return {"status": "both_behind" if len(behind)==2 else "indexer_behind",
+                "below_window_end": behind, "watermarks": bounds}
+    samples = {}
+    for side, url in (("a", a), ("b", b)):
+        try:
+            samples[side] = fetch_window(url, start, end)
+        except (Unavailable, ValueError, KeyError, TypeError) as error:
+            return {"status": "inconclusive", "side": side, "reason": str(error), "watermarks": bounds}
+    left, right = samples["a"], samples["b"]
+    shared = sorted(set(left) & set(right))
+    base = {"watermarks": bounds, "counts": {"a": len(left), "b": len(right), "shared":len(shared)}}
+    if not shared:
+        return {**base, "status": "inconclusive",
+                "reason": "no shared block IDs to anchor comparison; check the network and window"}
+    diff = {"only_a": sorted(set(left)-set(right)), "only_b": sorted(set(right)-set(left)),
+            "changed_shared": [{"id": x, "a":left[x], "b":right[x]} for x in shared if left[x]!=right[x]]}
+    if not any(diff.values()):
+        return {**base,"status":"match"}
+    return {**base,"status":"mismatch","differences":diff,
+            "difference_sha256":hashlib.sha256(canonical(diff).encode()).hexdigest()}
+
+
+def decide(observations):
+    states = [x["status"] for x in observations]
+    last = observations[-1]
+    if last["status"] == "match":
+        if any(s in ("indexer_behind", "both_behind") for s in states[:-1]):
+            return "caught_up_and_matched"
+        return "match" if all(s == "match" for s in states) else "matched_on_retry"
+    if last["status"] == "mismatch":
+        # Same exact difference, on consecutive, independently sampled reads.
+        if len(observations) >= 2 and last.get("difference_sha256") == observations[-2].get("difference_sha256"):
+            return "persistent_mismatch"
+        return "unconfirmed_mismatch"
+    return last["status"]
+
+
+def run(net, a, b, start, end, samples, interval):
+    require(isinstance(net,str) and LABEL.fullmatch(net), "invalid network label")
+    require(endpoint(a) != endpoint(b), "two distinct endpoints required")
+    uint(start, "window start")
+    uint(end, "window end")
+    require(start < end <= start+120, "window duration must be 1–120 seconds")
+    require(1 <= samples <= 3 and 1 <= interval <= 30, "use 1–3 samples and a 1–30 second interval")
+    reports = []
+    for i in range(samples):
+        if i:
+            time.sleep(interval)
+        x = observe(a,b,start,end)
+        reports.append(x)
+        if x["status"] == "inconclusive":
+            break
+    return {"scope":SCOPE,"reported_network_label":net,"network_identity_verified":False,
+            "window":[start,end],"result":decide(reports),"observations":reports}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--network", required=True)
+    parser.add_argument("--a", required=True)
+    parser.add_argument("--b", required=True)
+    parser.add_argument("--start", type=int, required=True)
+    parser.add_argument("--end", type=int, required=True)
+    parser.add_argument("--samples", type=int, default=2)
+    parser.add_argument("--interval", type=int, default=3)
+    args = parser.parse_args()
+    try:
+        result = run(args.network,args.a,args.b,args.start,args.end,args.samples,args.interval)
+    except (ValueError,TypeError) as error:
+        result = {"scope":SCOPE,"result":"inconclusive","reason":str(error)}
+    print(json.dumps(result, indent=2, sort_keys=True))
+    status = result["result"]
+    return 0 if status in ("match","matched_on_retry","caught_up_and_matched") else 1 if status=="persistent_mismatch" else 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

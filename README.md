@@ -1,2 +1,45 @@
-# block-manager-parity-check
-Compare bounded finalized data from two Acki Nacki Block Managers.
+# Block Manager Parity Check v0.1.0
+
+A Python 3.10+ read-only diagnostic for two Acki Nacki Block Manager
+GraphQL APIs. Give it two different endpoints on the **same network**.
+The network label is operator-supplied; this tool does not verify it.
+
+    python3 parity.py --network shellnet \
+      --a https://first.example/graphql --b https://second.example/graphql \
+      --start 1796436970 --end 1796436975 --samples 2 --interval 3
+
+The script reads each finalizedTimestamp, then compares fully paginated
+metadata for the same fixed time range, keyed by block hash. It does not
+compare global seq_no, which is not a chain-wide ordering for a network
+with split/merge threads. It compares block inventory, chain_order and
+transaction counts only. Consult the
+[official Block Manager pagination guide](https://dev.ackinacki.com/graphql/graphql-api-examples/retrieve-all-blocks-transactions-events).
+
+| Result | Meaning |
+| --- | --- |
+| match | The sampled inventory and compared fields match. |
+| caught_up_and_matched | At least one reported watermark was behind; the last sample matched after coverage caught up. |
+| matched_on_retry | The last observation matched after an earlier inconclusive difference in sampled results. |
+| indexer_behind / both_behind | The stated watermark is below the requested end; no mismatch concluded. |
+| unconfirmed_mismatch | One difference, or a changing difference across repeated samples. |
+| persistent_mismatch | The same reported difference appeared in two consecutive covered reads with a shared block anchor. |
+| inconclusive | No shared block ID, unsupported schema, bad response, page limit, network error or HTTP refusal. |
+
+A persistent difference is evidence of a difference in the two APIs, not
+proof of lost blocks, consensus failure, or which node is correct.
+The API's watermark is reported by the endpoint, not independently
+validated. Endpoints could share the same underlying indexer. A match is
+not proof of finality or completeness.
+
+Exit 0 for a matching result, 1 for persistent mismatch, 2 for all other
+outcomes. Snapshots and reasons are printed as JSON. Each run is limited to
+three samples, a 120-second window and four pages of 20 blocks per
+endpoint per sample. On error or refusal the run stops without trying
+alternate routes. HTTPS is supported; HTTP requires an explicit localhost
+IP and port. The tool accepts no credentials, arbitrary GraphQL queries,
+redirects or mutating operations.
+
+    python3 -m unittest discover -s tests -v
+
+Validated on two independent, local HTTP fixtures. No live comparison
+between two public endpoints was performed.
