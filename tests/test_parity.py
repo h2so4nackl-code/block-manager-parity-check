@@ -3,6 +3,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import threading
 import unittest
 
@@ -73,10 +74,63 @@ class CLI(unittest.TestCase):
     def cli(self, a, b, status=0, samples=1, **opts):
         p = subprocess.run([sys.executable,str(SCRIPT),"--network","local-fixture",
                             "--a",a.url,"--b",b.url,"--start",str(opts.get("start",100)),
-                            "--end",str(opts.get("end",110)),"--samples",str(samples),"--interval","1"],
+                            "--end",str(opts.get("end",110)),"--samples",str(samples),"--interval","1",
+                            *opts.get("extra", ())],
                             capture_output=True,text=True,timeout=12)
         self.assertEqual(p.returncode,status,p.stderr+p.stdout)
         return json.loads(p.stdout)
+
+    def capture_path(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        return Path(directory.name) / "trace.json"
+
+    def replay(self, path, status, extra=()):
+        p = subprocess.run([sys.executable,str(SCRIPT),"--replay",str(path),*extra],
+                           capture_output=True,text=True,timeout=12)
+        self.assertEqual(p.returncode,status,p.stderr+p.stdout)
+        return json.loads(p.stdout) if p.stdout else p.stderr
+
+    def test_persistent_mismatch_capture_and_replay_same_exit_offline(self):
+        a,b = self.fixture(),self.fixture(pages=[[block(1,1,9),block(3,3,7)]])
+        path = self.capture_path()
+        live = self.cli(a,b,status=1,samples=2,extra=("--capture",str(path)))
+        before = (len(a.requests),len(b.requests))
+        self.assertNotIn(a.url,path.read_text())
+        self.assertNotIn(b.url,path.read_text())
+        self.assertNotIn("persistent_mismatch",path.read_text())
+        replay = self.replay(path,1)
+        self.assertIn("offline",replay.pop("input_mode"))
+        self.assertEqual(replay,live)
+        self.assertEqual((len(a.requests),len(b.requests)),before)
+        self.assertIn("new file",self.cli(a,b,status=2,extra=("--capture",str(path)))["reason"])
+        self.assertEqual((len(a.requests),len(b.requests)),before)
+
+    def test_capture_block_read_failure_replays_as_inconclusive(self):
+        a,b = self.fixture(),self.fixture()
+        b.bad_schema = True
+        path = self.capture_path()
+        live = self.cli(a,b,status=2,samples=3,extra=("--capture",str(path)))
+        recorded = json.loads(path.read_text())
+        self.assertEqual(recorded["measurements"][0]["failure"]["phase"],"blocks")
+        replay = self.replay(path,2)
+        replay.pop("input_mode")
+        self.assertEqual(replay,live)
+
+    def test_replay_recomputes_match_and_rejects_malformed_or_live_options(self):
+        a,b = self.fixture(),self.fixture(marks=(109,200))
+        path = self.capture_path()
+        self.cli(a,b,samples=2,extra=("--capture",str(path)))
+        self.assertEqual(self.replay(path,0)["result"],"caught_up_and_matched")
+        self.assertIn("cannot be combined",self.replay(path,2,("--start","100")))
+        doc = json.loads(path.read_text())
+        doc["measurements"][0]["watermarks"]["b"] = 200
+        path.write_text(json.dumps(doc))
+        self.assertIn("coverage",self.replay(path,2)["reason"])
+        path.write_text('{"schema":1,"schema":1}')
+        self.assertIn("duplicate JSON key",self.replay(path,2)["reason"])
+        path.write_bytes(b"x"*(1024*1024+1))
+        self.assertIn("size limit",self.replay(path,2)["reason"])
 
     def test_paginated_match_and_fixed_window(self):
         a,b = self.fixture(),self.fixture()

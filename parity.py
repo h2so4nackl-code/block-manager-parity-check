@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import ipaddress
 import json
+from pathlib import Path
 import re
 import sys
 import time
@@ -11,6 +12,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+VERSION = "1.21.0"
 FINALIZED = "query { blockchain { finalizedTimestamp } }"
 PAGE = """query($after:String){ blockchain { blocks(
 master_seq_no_range:{start:%d,end:%d}, first:20, after:$after
@@ -128,23 +130,39 @@ def fetch_window(url, start, end):
     raise Invalid("window exceeded 4 pages; compare a narrower time range")
 
 
-def observe(a, b, start, end):
-    bounds = {}
+def measure(a, b, start, end):
+    bounds, samples = {}, {}
     for side, url in (("a", a), ("b", b)):
         try:
             bounds[side] = watermark(url)
         except (Unavailable, ValueError, KeyError, TypeError) as error:
-            return {"status": "inconclusive", "side": side, "reason": str(error), "watermarks": bounds}
-    behind = [side for side, ts in bounds.items() if ts < end]
+            return {"watermarks": bounds, "blocks": samples,
+                    "failure": {"phase": "watermark", "side": side, "reason": str(error)[:512]}}
+    if all(ts >= end for ts in bounds.values()):
+        for side, url in (("a", a), ("b", b)):
+            try:
+                samples[side] = fetch_window(url, start, end)
+            except (Unavailable, ValueError, KeyError, TypeError) as error:
+                return {"watermarks": bounds, "blocks": samples,
+                        "failure": {"phase": "blocks", "side": side, "reason": str(error)[:512]}}
+    return {"watermarks": bounds, "blocks": samples, "failure": None}
+
+
+def observe(a, b, start, end):
+    return evaluate(measure(a, b, start, end), end)
+
+
+def evaluate(sample, end):
+    bounds = sample["watermarks"]
+    if sample["failure"]:
+        failure = sample["failure"]
+        return {"status": "inconclusive", "side": failure["side"], "reason": failure["reason"],
+                "watermarks": bounds}
+    behind = [side for side in ("a", "b") if bounds[side] < end]
     if behind:
         return {"status": "both_behind" if len(behind)==2 else "indexer_behind",
                 "below_window_end": behind, "watermarks": bounds}
-    samples = {}
-    for side, url in (("a", a), ("b", b)):
-        try:
-            samples[side] = fetch_window(url, start, end)
-        except (Unavailable, ValueError, KeyError, TypeError) as error:
-            return {"status": "inconclusive", "side": side, "reason": str(error), "watermarks": bounds}
+    samples = sample["blocks"]
     left, right = samples["a"], samples["b"]
     shared = sorted(set(left) & set(right))
     base = {"watermarks": bounds, "counts": {"a": len(left), "b": len(right), "shared":len(shared)}}
@@ -174,38 +192,72 @@ def decide(observations):
     return last["status"]
 
 
-def run(net, a, b, start, end, samples, interval):
+def validate_window(net, start, end):
     require(isinstance(net,str) and LABEL.fullmatch(net), "invalid network label")
-    require(endpoint(a) != endpoint(b), "two distinct endpoints required")
     uint(start, "window start")
     uint(end, "window end")
     require(start < end <= start+120, "window duration must be 1–120 seconds")
-    require(1 <= samples <= 3 and 1 <= interval <= 30, "use 1–3 samples and a 1–30 second interval")
-    reports = []
-    for i in range(samples):
-        if i:
-            time.sleep(interval)
-        x = observe(a,b,start,end)
-        reports.append(x)
-        if x["status"] == "inconclusive":
-            break
+
+
+def report(net, start, end, reports):
     return {"scope":SCOPE,"reported_network_label":net,"network_identity_verified":False,
             "window":[start,end],"result":decide(reports),"observations":reports}
 
 
+def run(net, a, b, start, end, samples, interval, capture=None):
+    validate_window(net, start, end)
+    require(endpoint(a) != endpoint(b), "two distinct endpoints required")
+    require(1 <= samples <= 3 and 1 <= interval <= 30, "use 1–3 samples and a 1–30 second interval")
+    reports, measurements = [], []
+    for i in range(samples):
+        if i:
+            time.sleep(interval)
+        measurement = measure(a,b,start,end)
+        x = evaluate(measurement, end)
+        reports.append(x)
+        measurements.append(measurement)
+        if x["status"] == "inconclusive":
+            break
+    if capture is not None:
+        capture.update(schema=1, network=net, window=[start,end], requested_samples=samples,
+                       measurements=measurements)
+    return report(net, start, end, reports)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--network", required=True)
-    parser.add_argument("--a", required=True)
-    parser.add_argument("--b", required=True)
-    parser.add_argument("--start", type=int, required=True)
-    parser.add_argument("--end", type=int, required=True)
-    parser.add_argument("--samples", type=int, default=2)
-    parser.add_argument("--interval", type=int, default=3)
+    parser.add_argument("--version", action="version", version=VERSION)
+    parser.add_argument("--network")
+    parser.add_argument("--a")
+    parser.add_argument("--b")
+    parser.add_argument("--start", type=int)
+    parser.add_argument("--end", type=int)
+    parser.add_argument("--samples", type=int)
+    parser.add_argument("--interval", type=int)
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--capture", type=Path, help="save normalized inputs as a new file")
+    modes.add_argument("--replay", type=Path, help="recompute verdict offline from a capture")
     args = parser.parse_args()
+    live = (args.network, args.a, args.b, args.start, args.end, args.samples, args.interval)
+    if args.replay and any(value is not None for value in live):
+        parser.error("--replay cannot be combined with live input options")
+    if not args.replay and any(value is None for value in live[:5]):
+        parser.error("live comparison requires --network, --a, --b, --start and --end")
     try:
-        result = run(args.network,args.a,args.b,args.start,args.end,args.samples,args.interval)
-    except (ValueError,TypeError) as error:
+        if args.replay:
+            from parity_capture import load
+            result = load(args.replay)
+            result["input_mode"] = "offline replay; source provenance not authenticated"
+        else:
+            capture = {} if args.capture else None
+            if args.capture:
+                require(not args.capture.exists(), "capture requires a new file path")
+            result = run(*live[:5], 2 if args.samples is None else args.samples,
+                         3 if args.interval is None else args.interval, capture)
+            if args.capture:
+                with args.capture.open("x", encoding="utf-8") as destination:
+                    destination.write(canonical(capture)+"\n")
+    except (ValueError,TypeError,OSError,RecursionError) as error:
         result = {"scope":SCOPE,"result":"inconclusive","reason":str(error)}
     print(json.dumps(result, indent=2, sort_keys=True))
     status = result["result"]

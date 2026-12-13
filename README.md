@@ -1,4 +1,4 @@
-# Block Manager Parity Check v0.1.0
+# Block Manager Parity Check v1.21.0
 
 A Python 3.10+ read-only diagnostic for two Acki Nacki Block Manager
 GraphQL APIs. Give it two different endpoints on the **same network**.
@@ -38,6 +38,26 @@ endpoint per sample. On error or refusal the run stops without trying
 alternate routes. HTTPS is supported; HTTP requires an explicit localhost
 IP and port. The tool accepts no credentials, arbitrary GraphQL queries,
 redirects or mutating operations.
+
+## Capture and replay offline
+
+Add `--capture comparison.json` to a normal comparison. It stores the
+normalized watermarks, returned block metadata, and the phase of a read
+failure when one occurs. The file must not already exist. It does not include
+the endpoints, raw HTTP traffic, a precomputed verdict or credentials.
+Block IDs in the capture may still disclose what window you monitored.
+
+    python3 parity.py --replay comparison.json
+    python3 parity.py --version
+
+Replay makes no requests, takes no endpoint arguments, and recomputes
+the same verdict and exit status. It validates bounds and measurement
+shape, but does not authenticate the capture, verify that pages were
+retrieved from real servers, or prove consensus or finality. Multiple
+measurements in a file should not be treated as independent evidence
+unless the capture process is trusted.
+
+## Tests
 
     python3 -m unittest discover -s tests -v
 
