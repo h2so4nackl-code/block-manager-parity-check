@@ -91,6 +91,24 @@ class CLI(unittest.TestCase):
         self.assertEqual(p.returncode,status,p.stderr+p.stdout)
         return json.loads(p.stdout) if p.stdout else p.stderr
 
+    def test_batch_keeps_captures_independent_and_reports_invalid_input(self):
+        a,b=self.fixture(),self.fixture()
+        good=self.capture_path()
+        self.cli(a,b,extra=("--capture",str(good)))
+        invalid=good.with_name("invalid.json")
+        invalid.write_text("{}")
+        before=(len(a.requests),len(b.requests))
+        cmd=[sys.executable,str(SCRIPT),"--replay-batch"]
+        p=subprocess.run(cmd+[str(good),str(invalid)],capture_output=True,text=True,timeout=12)
+        self.assertEqual(p.returncode,2)
+        report=json.loads(p.stdout)
+        self.assertEqual([x["exit_code"] for x in report["captures"]],[0,2])
+        self.assertEqual((len(a.requests),len(b.requests)),before)
+        p=subprocess.run(cmd+[str(good),"--network","shellnet"],capture_output=True,timeout=12)
+        self.assertEqual(p.returncode,2)
+        p=subprocess.run(cmd+[str(good)]*17,capture_output=True,timeout=12)
+        self.assertEqual(p.returncode,2)
+
     def test_persistent_mismatch_capture_and_replay_same_exit_offline(self):
         a,b = self.fixture(),self.fixture(pages=[[block(1,1,9),block(3,3,7)]])
         path = self.capture_path()

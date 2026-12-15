@@ -2,7 +2,7 @@
 import json
 
 from parity import (BODY_LIMIT, HEX, MAX_PAGES, ORDER, Invalid,
-                    evaluate, pairs, report, require, uint, validate_window)
+                    evaluate, pairs, report, require, result_exit_code, uint, validate_window)
 
 
 def shape(value, keys, label):
@@ -70,3 +70,16 @@ def load(path):
         rows.append(evaluate(sample, end))
     require(len(rows) == requested or rows[-1]["status"] == "inconclusive", "missing measurements")
     return report(doc["network"], start, end, rows)
+
+def load_batch(paths):
+    require(1 <= len(paths) <= 16, "batch requires 1–16 captures")
+    entries = []
+    for index, path in enumerate(paths, 1):
+        try:
+            result = load(path)
+        except (ValueError, TypeError, OSError, RecursionError) as error:
+            result = {"result":"inconclusive","reason":str(error)}
+        entries.append({"capture":index,"exit_code":result_exit_code(result["result"]),
+                        "report":result})
+    return {"schema":1,"input_mode":"offline batch; captures not authenticated or pooled",
+            "captures":entries,"exit_code":max(entry["exit_code"] for entry in entries)}

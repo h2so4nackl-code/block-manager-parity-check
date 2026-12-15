@@ -12,7 +12,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-VERSION = "1.21.0"
+VERSION = "3.0.0"
 FINALIZED = "query { blockchain { finalizedTimestamp } }"
 PAGE = """query($after:String){ blockchain { blocks(
 master_seq_no_range:{start:%d,end:%d}, first:20, after:$after
@@ -237,12 +237,21 @@ def main():
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--capture", type=Path, help="save normalized inputs as a new file")
     modes.add_argument("--replay", type=Path, help="recompute verdict offline from a capture")
+    modes.add_argument("--replay-batch", nargs="+", type=Path, metavar="CAPTURE",
+                       help="review 1–16 capture files offline without pooling evidence")
     args = parser.parse_args()
     live = (args.network, args.a, args.b, args.start, args.end, args.samples, args.interval)
-    if args.replay and any(value is not None for value in live):
-        parser.error("--replay cannot be combined with live input options")
-    if not args.replay and any(value is None for value in live[:5]):
+    if (args.replay or args.replay_batch) and any(value is not None for value in live):
+        parser.error("offline replay cannot be combined with live input options")
+    if not (args.replay or args.replay_batch) and any(value is None for value in live[:5]):
         parser.error("live comparison requires --network, --a, --b, --start and --end")
+    if args.replay_batch:
+        from parity_capture import load_batch
+        if not 1 <= len(args.replay_batch) <= 16:
+            parser.error("--replay-batch accepts 1–16 captures")
+        result = load_batch(args.replay_batch)
+        print(json.dumps(result, indent=2, sort_keys=True))
+        return result["exit_code"]
     try:
         if args.replay:
             from parity_capture import load
@@ -261,7 +270,11 @@ def main():
         result = {"scope":SCOPE,"result":"inconclusive","reason":str(error)}
     print(json.dumps(result, indent=2, sort_keys=True))
     status = result["result"]
-    return 0 if status in ("match","matched_on_retry","caught_up_and_matched") else 1 if status=="persistent_mismatch" else 2
+    return result_exit_code(status)
+
+
+def result_exit_code(status):
+    return 0 if status in ("match", "matched_on_retry", "caught_up_and_matched") else 1 if status == "persistent_mismatch" else 2
 
 
 if __name__ == "__main__":

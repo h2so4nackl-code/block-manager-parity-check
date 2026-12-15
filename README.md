@@ -1,4 +1,4 @@
-# Block Manager Parity Check v1.21.0
+# Block Manager Parity Check v3.0.0
 
 A Python 3.10+ read-only diagnostic for two Acki Nacki Block Manager
 GraphQL APIs. Give it two different endpoints on the **same network**.
@@ -56,6 +56,16 @@ shape, but does not authenticate the capture, verify that pages were
 retrieved from real servers, or prove consensus or finality. Multiple
 measurements in a file should not be treated as independent evidence
 unless the capture process is trusted.
+
+## Review multiple captures offline
+
+    python3 parity.py --replay-batch first.json second.json
+
+Recompute 1–16 capture verdicts independently and collect them in a JSON
+report. The exit code is the highest individual result (2 inconclusive,
+1 persistent difference, 0 match). A missing or malformed capture does
+not hide other results. The batch does not pool samples, network labels
+or anchor trust across files.
 
 ## Tests
 
