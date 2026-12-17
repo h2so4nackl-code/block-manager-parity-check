@@ -12,7 +12,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-VERSION = "3.0.0"
+VERSION = "5.0.0"
 FINALIZED = "query { blockchain { finalizedTimestamp } }"
 PAGE = """query($after:String){ blockchain { blocks(
 master_seq_no_range:{start:%d,end:%d}, first:20, after:$after

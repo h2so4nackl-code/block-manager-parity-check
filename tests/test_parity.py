@@ -91,6 +91,14 @@ class CLI(unittest.TestCase):
         self.assertEqual(p.returncode,status,p.stderr+p.stdout)
         return json.loads(p.stdout) if p.stdout else p.stderr
 
+    def test_capture_reader_rejects_non_utf8(self):
+        from parity_capture import load
+        with tempfile.TemporaryDirectory() as work:
+            capture = Path(work) / "wrong-encoding.json"
+            capture.write_bytes("{}".encode("utf-16"))
+            with self.assertRaises(UnicodeError):
+                load(capture)
+
     def test_batch_keeps_captures_independent_and_reports_invalid_input(self):
         a,b=self.fixture(),self.fixture()
         good=self.capture_path()

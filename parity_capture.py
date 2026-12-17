@@ -1,5 +1,7 @@
 """Strict offline reader for normalized Block Manager observations."""
 import json
+import os
+import stat
 
 from parity import (BODY_LIMIT, HEX, MAX_PAGES, ORDER, Invalid,
                     evaluate, pairs, report, require, result_exit_code, uint, validate_window)
@@ -47,14 +49,18 @@ def validate_round(sample, end):
 
 def load(path):
     require(path.is_file(), "capture must be a regular file")
-    with path.open("rb") as stream:
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        require(stat.S_ISREG(info.st_mode), "capture must be a regular file")
+        require(info.st_size <= BODY_LIMIT, "capture exceeded size limit")
         raw = stream.read(BODY_LIMIT+1)
     require(len(raw) <= BODY_LIMIT, "capture exceeded size limit")
 
     def invalid(_):
         raise Invalid("nonfinite JSON value")
 
-    doc = json.loads(raw, object_pairs_hook=pairs, parse_constant=invalid)
+    doc = json.loads(raw.decode("utf-8"), object_pairs_hook=pairs, parse_constant=invalid)
     shape(doc, ("schema", "network", "window", "requested_samples", "measurements"), "capture")
     require(type(doc["schema"]) is int and doc["schema"] == 1, "unsupported capture schema")
     window, samples = doc["window"], doc["measurements"]

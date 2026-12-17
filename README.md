@@ -1,4 +1,4 @@
-# Block Manager Parity Check v3.0.0
+# Block Manager Parity Check v5.0.0
 
 A Python 3.10+ read-only diagnostic for two Acki Nacki Block Manager
 GraphQL APIs. Give it two different endpoints on the **same network**.
